@@ -1,0 +1,418 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================
+// USER & AUTHENTICATION
+// ============================================
+
+model User {
+  id            String   @id @default(uuid())
+  email         String   @unique
+  passwordHash  String
+  name          String
+  role          UserRole @default(MEMBER)
+  isActive      Boolean  @default(true)
+  lastLoginAt   DateTime?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // Relations
+  workspaces    WorkspaceMember[]
+  createdLeads  Lead[]            @relation("CreatedByUser")
+  assignedLeads Lead[]            @relation("AssignedToUser")
+  messages      Message[]
+
+  @@index([email])
+}
+
+enum UserRole {
+  SUPER_ADMIN
+  ADMIN
+  MEMBER
+}
+
+// ============================================
+// MULTI-TENANT WORKSPACES
+// ============================================
+
+model Workspace {
+  id          String   @id @default(uuid())
+  name        String
+  slug        String   @unique
+  plan        Plan     @default(FREE)
+  isActive    Boolean  @default(true)
+  settings    Json     @default("{}")
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  members      WorkspaceMember[]
+  niches       Niche[]
+  leads        Lead[]
+  integrations Integration[]
+  campaigns    Campaign[]
+
+  @@index([slug])
+}
+
+model WorkspaceMember {
+  id          String          @id @default(uuid())
+  role        WorkspaceRole   @default(MEMBER)
+  createdAt   DateTime        @default(now())
+
+  // Relations
+  userId      String
+  user        User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspaceId String
+  workspace   Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, workspaceId])
+  @@index([workspaceId])
+}
+
+enum WorkspaceRole {
+  OWNER
+  ADMIN
+  MEMBER
+}
+
+enum Plan {
+  FREE
+  STARTER
+  PRO
+  ENTERPRISE
+}
+
+// ============================================
+// NICHES & CAMPAIGNS
+// ============================================
+
+model Niche {
+  id          String   @id @default(uuid())
+  name        String
+  description String?
+  keywords    String[] // Google Maps search keywords
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relations
+  workspaceId String
+  workspace   Workspace  @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  leads       Lead[]
+  campaigns   Campaign[]
+
+  @@unique([workspaceId, name])
+  @@index([workspaceId])
+}
+
+model Campaign {
+  id                String         @id @default(uuid())
+  name              String
+  city              String
+  state             String?
+  country           String         @default("BR")
+  status            CampaignStatus @default(DRAFT)
+  scrapedAt         DateTime?
+  totalScraped      Int            @default(0)
+  aiPromptTemplate  String?        // Custom AI prompt for this campaign
+  messageTemplate   String?        // Initial message template
+  settings          Json           @default("{}")
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
+
+  // Relations
+  workspaceId String
+  workspace   Workspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  nicheId     String
+  niche       Niche     @relation(fields: [nicheId], references: [id], onDelete: Cascade)
+  leads       Lead[]
+
+  @@index([workspaceId])
+  @@index([nicheId])
+  @@index([status])
+}
+
+enum CampaignStatus {
+  DRAFT
+  SCRAPING
+  SCRAPED
+  ACTIVE
+  PAUSED
+  COMPLETED
+}
+
+// ============================================
+// LEADS & PIPELINE
+// ============================================
+
+model Lead {
+  id              String      @id @default(uuid())
+
+  // Business Info (from Google Maps)
+  businessName    String
+  phone           String?
+  whatsappNumber  String?     // Formatted for WhatsApp
+  email           String?
+  website         String?
+  address         String?
+  city            String?
+  state           String?
+  country         String?
+  postalCode      String?
+  latitude        Float?
+  longitude       Float?
+
+  // Google Maps Data
+  googlePlaceId   String?     @unique
+  googleMapsUrl   String?
+  rating          Float?
+  reviewCount     Int?
+  categories      String[]
+  openingHours    Json?
+
+  // Pipeline
+  status          LeadStatus  @default(NEW)
+  temperature     LeadTemperature @default(COLD)
+  priority        Int         @default(0) // 0-100
+  tags            String[]
+  notes           String?
+
+  // Qualification
+  qualificationScore  Int?        // 0-100 AI qualification score
+  qualificationData   Json?       // Detailed qualification info
+  lastContactAt       DateTime?
+  nextFollowUpAt      DateTime?
+  callScheduledAt     DateTime?
+
+  // Tracking
+  messagesSent    Int         @default(0)
+  messagesReceived Int        @default(0)
+
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  // Relations
+  workspaceId   String
+  workspace     Workspace     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  nicheId       String?
+  niche         Niche?        @relation(fields: [nicheId], references: [id], onDelete: SetNull)
+  campaignId    String?
+  campaign      Campaign?     @relation(fields: [campaignId], references: [id], onDelete: SetNull)
+  createdById   String?
+  createdBy     User?         @relation("CreatedByUser", fields: [createdById], references: [id], onDelete: SetNull)
+  assignedToId  String?
+  assignedTo    User?         @relation("AssignedToUser", fields: [assignedToId], references: [id], onDelete: SetNull)
+
+  conversations Conversation[]
+
+  @@index([workspaceId])
+  @@index([status])
+  @@index([temperature])
+  @@index([whatsappNumber])
+  @@index([googlePlaceId])
+}
+
+enum LeadStatus {
+  NEW
+  CONTACTED
+  ENGAGED
+  QUALIFIED
+  CALL_SCHEDULED
+  CONVERTED
+  LOST
+  UNRESPONSIVE
+}
+
+enum LeadTemperature {
+  COLD
+  WARM
+  HOT
+}
+
+// ============================================
+// CONVERSATIONS & MESSAGES
+// ============================================
+
+model Conversation {
+  id              String              @id @default(uuid())
+  channel         Channel             @default(WHATSAPP)
+  status          ConversationStatus  @default(ACTIVE)
+  aiEnabled       Boolean             @default(true)
+  lastMessageAt   DateTime?
+  metadata        Json                @default("{}")
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
+
+  // Relations
+  leadId          String
+  lead            Lead                @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  messages        Message[]
+
+  @@index([leadId])
+  @@index([status])
+  @@index([lastMessageAt])
+}
+
+enum Channel {
+  WHATSAPP
+  SMS
+  EMAIL
+}
+
+enum ConversationStatus {
+  ACTIVE
+  WAITING_RESPONSE
+  HUMAN_TAKEOVER
+  CALL_SCHEDULED
+  CLOSED
+}
+
+model Message {
+  id              String          @id @default(uuid())
+  content         String
+  direction       MessageDirection
+  type            MessageType     @default(TEXT)
+  status          MessageStatus   @default(PENDING)
+
+  // WhatsApp specific
+  whatsappMessageId String?       @unique
+  mediaUrl        String?
+
+  // AI Analysis
+  isAiGenerated   Boolean         @default(false)
+  sentiment       Sentiment?
+  intentDetected  String?         // e.g., "interested", "not_interested", "question", "hostile"
+  aiConfidence    Float?          // 0-1 confidence score
+
+  sentAt          DateTime?
+  deliveredAt     DateTime?
+  readAt          DateTime?
+  createdAt       DateTime        @default(now())
+
+  // Relations
+  conversationId  String
+  conversation    Conversation    @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  sentById        String?
+  sentBy          User?           @relation(fields: [sentById], references: [id], onDelete: SetNull)
+
+  @@index([conversationId])
+  @@index([createdAt])
+  @@index([whatsappMessageId])
+}
+
+enum MessageDirection {
+  INBOUND
+  OUTBOUND
+}
+
+enum MessageType {
+  TEXT
+  IMAGE
+  AUDIO
+  VIDEO
+  DOCUMENT
+  LOCATION
+  TEMPLATE
+}
+
+enum MessageStatus {
+  PENDING
+  SENT
+  DELIVERED
+  READ
+  FAILED
+}
+
+enum Sentiment {
+  POSITIVE
+  NEUTRAL
+  NEGATIVE
+  HOSTILE
+}
+
+// ============================================
+// INTEGRATIONS
+// ============================================
+
+model Integration {
+  id          String          @id @default(uuid())
+  type        IntegrationType
+  name        String
+  config      Json            // Encrypted credentials/settings
+  isActive    Boolean         @default(true)
+  lastSyncAt  DateTime?
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+
+  // Relations
+  workspaceId String
+  workspace   Workspace       @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@unique([workspaceId, type])
+  @@index([workspaceId])
+}
+
+enum IntegrationType {
+  WHATSAPP_EVOLUTION
+  GOOGLE_CALENDAR
+  OUTSCRAPER
+  WEBHOOK
+}
+
+// ============================================
+// ANALYTICS & LOGS
+// ============================================
+
+model ActivityLog {
+  id          String   @id @default(uuid())
+  action      String
+  entityType  String
+  entityId    String
+  metadata    Json     @default("{}")
+  ipAddress   String?
+  userAgent   String?
+  createdAt   DateTime @default(now())
+
+  // Denormalized for performance
+  workspaceId String?
+  userId      String?
+
+  @@index([workspaceId])
+  @@index([entityType, entityId])
+  @@index([createdAt])
+}
+
+model DailyStats {
+  id                  String   @id @default(uuid())
+  date                DateTime @db.Date
+
+  // Counts
+  leadsScraped        Int      @default(0)
+  messagesInbound     Int      @default(0)
+  messagesOutbound    Int      @default(0)
+  conversationsStarted Int     @default(0)
+  leadsQualified      Int      @default(0)
+  callsScheduled      Int      @default(0)
+
+  // Rates
+  responseRate        Float?
+  qualificationRate   Float?
+  conversionRate      Float?
+
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  // Relations
+  workspaceId         String
+
+  @@unique([workspaceId, date])
+  @@index([workspaceId])
+  @@index([date])
+}
